@@ -80,7 +80,13 @@ return [
 			'collect_data' => env('CLOCKWORK_HTTP_REQUESTS_COLLECT_DATA', true),
 
 			// Collect raw request and response content (high storage usage with large responses)
-			'collect_raw_data' => env('CLOCKWORK_HTTP_REQUESTS_COLLECT_RAW_DATA', false)
+			'collect_raw_data' => env('CLOCKWORK_HTTP_REQUESTS_COLLECT_RAW_DATA', false),
+
+			// Collect data read from streamed HTTP responses
+			'collect_stream_data' => env('CLOCKWORK_HTTP_REQUESTS_COLLECT_STREAM_DATA', false),
+
+			// Maximum size in bytes of collected response data (null for unlimited)
+			'response_data_limit' => env('CLOCKWORK_HTTP_REQUESTS_RESPONSE_DATA_LIMIT', 1 * 1024 * 1024)
 		],
 
 		// Laravel log (you can still log directly to Clockwork with laravel log disabled)
@@ -317,6 +323,10 @@ return [
 
 	// Redis prefix for Clockwork keys ("clockwork" if not set)
 	'storage_redis_prefix' => env('CLOCKWORK_STORAGE_REDIS_PREFIX', 'clockwork'),
+
+	// Clean up expired metadata after storing each request, disable to clean up manually or if you want to schedule
+	// the clockwork:clean command to run in regular intervals
+	'storage_cleanup' => env('CLOCKWORK_STORAGE_CLEANUP', true),
 
 	// Maximum lifetime of collected metadata in minutes, older requests will automatically be deleted, false to disable
 	'storage_expiration' => env('CLOCKWORK_STORAGE_EXPIRATION', 60 * 24 * 7),
