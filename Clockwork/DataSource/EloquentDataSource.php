@@ -83,10 +83,10 @@ class EloquentDataSource extends DataSource
 
 		$request->modelsActions = array_merge($request->modelsActions, $this->modelsActions);
 
-		$request->modelsRetrieved = $this->modelsCount['retrieved'];
-		$request->modelsCreated   = $this->modelsCount['created'];
-		$request->modelsUpdated   = $this->modelsCount['updated'];
-		$request->modelsDeleted   = $this->modelsCount['deleted'];
+		$request->modelsRetrieved = $this->mergeModelCounts($request->modelsRetrieved, $this->modelsCount['retrieved']);
+		$request->modelsCreated   = $this->mergeModelCounts($request->modelsCreated, $this->modelsCount['created']);
+		$request->modelsUpdated   = $this->mergeModelCounts($request->modelsUpdated, $this->modelsCount['updated']);
+		$request->modelsDeleted   = $this->mergeModelCounts($request->modelsDeleted, $this->modelsCount['deleted']);
 
 		$this->appendDuplicateQueriesWarnings($request);
 
@@ -268,28 +268,7 @@ class EloquentDataSource extends DataSource
 	// Takes a query, an array of bindings and the connection as arguments, returns runnable query with upper-cased keywords
 	protected function createRunnableQuery($query, $bindings, $connection)
 	{
-		// add bindings to query
-		$bindings = $this->databaseManager->connection($connection)->prepareBindings($bindings);
-
-		$index = 0;
-		$query = preg_replace_callback('/\'[^\']*\'|[^?]\?|\W:[a-z]+/', function ($matches) use ($bindings, $connection, &$index) {
-			$match = $matches[0];
-
-			if ($match[0] == '\'') { // quoted string
-				return $match;
-			} elseif ($match[1] == '?' && isset($bindings[$index])) { // question-mark binding
-				$binding = $this->quoteBinding($bindings[$index++], $connection);
-			} elseif ($match[1] == ':' && isset($bindings[substr($match, 2)])) { // named binding
-				$binding = $this->quoteBinding($bindings[substr($match, 2)], $connection);
-			} else {
-				return $match;
-			}
-
-			// convert binary bindings to hexadecimal representation
-			if (! preg_match('//u', (string) $binding)) $binding = '0x' . bin2hex($binding);
-
-			return $match[0] . ((string) $binding);
-		}, $query);
+		$query = $this->replaceBindings($query, $bindings, $connection);
 
 		// highlight keywords
 		$keywords = [
@@ -301,6 +280,47 @@ class EloquentDataSource extends DataSource
 		return preg_replace_callback($regexp, function ($match) { return strtoupper($match[0]); }, $query);
 	}
 
+	// Replaces query placeholders with their prepared and quoted bindings
+	protected function replaceBindings($query, $bindings, $connection)
+	{
+		$bindings = $this->databaseManager->connection($connection)->prepareBindings($bindings);
+
+		if (! count($bindings)) return $query;
+
+		$bindingsArePositional = array_keys($bindings) === range(0, count($bindings) - 1);
+
+		/**
+		 * Regexp explanation:
+		 * ('(?:''|[^'])*')   - single quoted string (handles escaped single quotes by doubling)
+		 * ("(?:""|[^"])*")   - double quoted string (handles escaped double quotes by doubling)
+		 * (--.*)             - single-line comment
+		 * (\/\*[\s\S]*?\*\/) - multi-line comment
+		 * (*SKIP)(*FAIL)     - skip all matches above
+		 * \?                 - positional placeholder
+		 * (?<!:):\w+         - named placeholder, excluding PostgreSQL casts
+		 */
+		$pattern = $bindingsArePositional
+			? "/('(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|--.*|\/\*[\s\S]*?\*\/)(*SKIP)(*FAIL)|\?/"
+			: "/('(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|--.*|\/\*[\s\S]*?\*\/)(*SKIP)(*FAIL)|(?<!:):\w+/";
+
+		$index = 0;
+
+		return preg_replace_callback($pattern, function ($matches) use ($bindings, $connection, &$index, $bindingsArePositional) {
+			$binding = $bindingsArePositional
+				? $bindings[$index++]
+				: $bindings[ltrim($matches[0], ':')];
+
+			// convert binary bindings to hexadecimal representation
+			if (! preg_match('//u', (string) $binding)) {
+				return '0x' . bin2hex((string) $binding);
+			}
+
+			$binding = $this->quoteBinding($binding, $connection);
+
+			return (string) $binding;
+		}, $query);
+	}
+
 	// Takes a query binding and a connection name, returns a quoted binding value
 	protected function quoteBinding($binding, $connection)
 	{
@@ -310,10 +330,9 @@ class EloquentDataSource extends DataSource
 
 		$pdo = $connection->getPdo();
 
-		if ($pdo === null) return;
-
-		if ($pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'odbc' || $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'crate') {
-			// PDO_ODBC and PDO Crate driver doesn't support the quote method, apply simple MSSQL style quoting instead - Crate sometimes uses a object as a binding - for json support
+		// In case of non-PDO connections or known drivers without quote support (ODBC, Crate), we apply our own simple MSSQL style quoting instead.
+		// Some drivers use object bindings (eg. Crate), in this case we try to JSON encode the value.
+		if ($pdo === null || $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'odbc' || $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'crate') {
 			$binding = is_object($binding) ? json_encode($binding) : $binding;
 			return "'" . str_replace("'", "''", $binding) . "'";
 		}
@@ -343,6 +362,16 @@ class EloquentDataSource extends DataSource
 		if (in_array('slow', $query['tags'])) {
 			$this->count['slow']++;
 		}
+	}
+
+	// Merge model counts from two runs
+	protected function mergeModelCounts($existingCounts, $newCounts)
+	{
+		foreach ($newCounts as $model => $count) {
+			$existingCounts[$model] = ($existingCounts[$model] ?? 0) + $count;
+		}
+
+		return $existingCounts;
 	}
 
 	// Increment model counts for collected model action

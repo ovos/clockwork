@@ -11,6 +11,7 @@ use Clockwork\Helpers\StackFilter;
 use Clockwork\Request\Request;
 use Clockwork\Storage\StorageInterface;
 
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\ServiceProvider;
 
 class ClockworkServiceProvider extends ServiceProvider
@@ -25,6 +26,7 @@ class ClockworkServiceProvider extends ServiceProvider
 		if ($this->app['clockwork.support']->isCollectingData()) {
 			$this->registerEventListeners();
 			$this->registerMiddleware();
+			$this->registerCallbacks();
 		}
 
 		$this->app['clockwork.support']->handleArtisanEvents();
@@ -150,8 +152,11 @@ class ClockworkServiceProvider extends ServiceProvider
 		$this->app->singleton('clockwork.http-requests', function ($app) {
 			return new LaravelHttpClientDataSource(
 				$app['events'],
+				$app[Factory::class],
 				$app['clockwork.support']->getConfig('features.http_requests.collect_data'),
-				$app['clockwork.support']->getConfig('features.http_requests.collect_raw_data')
+				$app['clockwork.support']->getConfig('features.http_requests.collect_raw_data'),
+				$app['clockwork.support']->getConfig('features.http_requests.collect_stream_data'),
+				$app['clockwork.support']->getConfig('features.http_requests.response_data_limit')
 			);
 		});
 
@@ -228,6 +233,14 @@ class ClockworkServiceProvider extends ServiceProvider
 		$this->app->alias('clockwork.redis', LaravelRedisDataSource::class);
 		$this->app->alias('clockwork.swift', SwiftDataSource::class);
 		$this->app->alias('clockwork.xdebug', XdebugDataSource::class);
+	}
+
+	// Register a callback to record the request after app termination
+	protected function registerCallbacks()
+	{
+		$this->app->terminating(function () {
+			$this->app['clockwork.support']->recordRequest();
+		});
 	}
 
 	// Register event listeners
